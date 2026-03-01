@@ -1,9 +1,14 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { CSV_TOOL_DECLARATIONS } from './csvTools';
+import { YOUTUBE_TOOL_DECLARATIONS } from './youtubeTools';
 
-const genAI = new GoogleGenerativeAI(process.env.REACT_APP_GEMINI_API_KEY || '');
+const apiKey = (process.env.REACT_APP_GEMINI_API_KEY || '').trim();
+if (!apiKey && process.env.NODE_ENV === 'development') {
+  console.warn('[Gemini] REACT_APP_GEMINI_API_KEY is empty. Restart the dev server (npm start) after editing .env');
+}
+const genAI = new GoogleGenerativeAI(apiKey);
 
-const MODEL = 'gemini-2.0-flash';
+const MODEL = 'gemini-2.5-flash';
 
 const SEARCH_TOOL = { googleSearch: {} };
 const CODE_EXEC_TOOL = { codeExecution: {} };
@@ -33,8 +38,13 @@ async function loadSystemPrompt() {
 // useCodeExecution: pass true to use codeExecution tool (CSV/analysis),
 //                   false (default) to use googleSearch tool.
 // Note: Gemini does not support both tools simultaneously.
-export const streamChat = async function* (history, newMessage, imageParts = [], useCodeExecution = false) {
-  const systemInstruction = await loadSystemPrompt();
+// userContext: optional { username, firstName, lastName } so the AI can address the user by name.
+export const streamChat = async function* (history, newMessage, imageParts = [], useCodeExecution = false, userContext = null) {
+  let systemInstruction = await loadSystemPrompt();
+  if (userContext?.firstName != null || userContext?.lastName != null) {
+    const name = [userContext.firstName, userContext.lastName].filter(Boolean).join(' ') || userContext.username;
+    systemInstruction += `\n\nThe current user is ${name} (username: ${userContext.username}). In your first message in this conversation, address them by their first name.`;
+  }
   const tools = useCodeExecution ? [CODE_EXEC_TOOL] : [SEARCH_TOOL];
   const model = genAI.getGenerativeModel({
     model: MODEL,
@@ -128,8 +138,12 @@ export const streamChat = async function* (history, newMessage, imageParts = [],
 // executeFn(toolName, args) → plain JS object with the result
 // Returns the final text response from the model.
 
-export const chatWithCsvTools = async (history, newMessage, csvHeaders, executeFn) => {
-  const systemInstruction = await loadSystemPrompt();
+export const chatWithCsvTools = async (history, newMessage, csvHeaders, executeFn, userContext = null) => {
+  let systemInstruction = await loadSystemPrompt();
+  if (userContext?.firstName != null || userContext?.lastName != null) {
+    const name = [userContext.firstName, userContext.lastName].filter(Boolean).join(' ') || userContext.username;
+    systemInstruction += `\n\nThe current user is ${name} (username: ${userContext.username}). In your first message in this conversation, address them by their first name.`;
+  }
   const model = genAI.getGenerativeModel({
     model: MODEL,
     tools: [{ functionDeclarations: CSV_TOOL_DECLARATIONS }],
@@ -179,6 +193,71 @@ export const chatWithCsvTools = async (history, newMessage, csvHeaders, executeF
     toolCalls.push({ name, args, result: toolResult });
 
     // Capture chart payloads so the UI can render them
+    if (toolResult?._chartType) {
+      charts.push(toolResult);
+    }
+
+    response = (
+      await chat.sendMessage([
+        { functionResponse: { name, response: { result: toolResult } } },
+      ])
+    ).response;
+  }
+
+  return { text: response.text(), charts, toolCalls };
+};
+
+// ── Function-calling chat for YouTube JSON tools ─────────────────────────────
+// executeFn(toolName, args) → plain object or Promise; may include _chartType / _displayType for UI.
+export const chatWithYouTubeTools = async (history, newMessage, executeFn, userContext = null) => {
+  let systemInstruction = await loadSystemPrompt();
+  if (userContext?.firstName != null || userContext?.lastName != null) {
+    const name = [userContext.firstName, userContext.lastName].filter(Boolean).join(' ') || userContext.username;
+    systemInstruction += `\n\nThe current user is ${name} (username: ${userContext.username}). In your first message in this conversation, address them by their first name.`;
+  }
+  const model = genAI.getGenerativeModel({
+    model: MODEL,
+    tools: [{ functionDeclarations: YOUTUBE_TOOL_DECLARATIONS }],
+  });
+
+  const baseHistory = history.map((m) => ({
+    role: m.role === 'user' ? 'user' : 'model',
+    parts: [{ text: m.content || '' }],
+  }));
+
+  const chatHistory = systemInstruction
+    ? [
+        {
+          role: 'user',
+          parts: [{ text: `Follow these instructions in every response:\n\n${systemInstruction}` }],
+        },
+        { role: 'model', parts: [{ text: "Got it! I'll follow those instructions." }] },
+        ...baseHistory,
+      ]
+    : baseHistory;
+
+  const chat = model.startChat({ history: chatHistory });
+
+  let response = (await chat.sendMessage(newMessage)).response;
+
+  const charts = [];
+  const toolCalls = [];
+
+  for (let round = 0; round < 6; round++) {
+    const parts = response.candidates?.[0]?.content?.parts || [];
+    const funcCall = parts.find((p) => p.functionCall);
+    if (!funcCall) break;
+
+    const { name, args } = funcCall.functionCall;
+    console.log('[YouTube Tool]', name, args);
+    let toolResult = executeFn(name, args);
+    if (toolResult && typeof toolResult.then === 'function') {
+      toolResult = await toolResult;
+    }
+    console.log('[YouTube Tool result]', toolResult);
+
+    toolCalls.push({ name, args, result: toolResult });
+
     if (toolResult?._chartType) {
       charts.push(toolResult);
     }

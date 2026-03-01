@@ -2,6 +2,22 @@
 
 A React chatbot with Gemini AI, web search, user auth, MongoDB persistence, and client-side data analysis. Glassmorphism UI with streaming responses, CSV upload, and code execution.
 
+## Quick start (run and test)
+
+1. **Env:** Copy `.env.example` to `.env`. Set at least:
+   ```bash
+   REACT_APP_GEMINI_API_KEY=your_key   # get at https://aistudio.google.com/apikey
+   ```
+   Leave `REACT_APP_MONGODB_URI` empty to use in-memory storage (no MongoDB needed).
+
+2. **Install and run:**
+   ```bash
+   npm install
+   npm start
+   ```
+
+3. **Open:** http://localhost:3000 — create an account and chat. Backend runs on port 3001; the dev server proxies `/api` automatically.
+
 ## How It Works
 
 - **Frontend (React)** – Login/create account, chat UI with streaming, drag-and-drop CSV/images, Recharts bar charts
